@@ -1,7 +1,45 @@
 import { MODULE_BY_KEY } from '@/data/modules'
-import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
+import {
+  addBackupFile,
+  allRows,
+  getModuleStatus,
+  getRecoveryMarks,
+  getStoreStatus,
+  listBackupCandidates,
+  listRows,
+  previewBackup,
+  recordConfirmation,
+  resolveAllReviewMarks,
+  resolveRecoveryRecord,
+  clearRecoveryMarks,
+  refreshStore,
+  resetRows,
+  restoreModuleBackup,
+  saveRows,
+  subscribeStore,
+  type BackupCandidate,
+  type BackupPreview,
+  type ConflictPolicy,
+  type ModuleStatus,
+  type RecordReconcile,
+  type RecoveryMark,
+  type RestoreResult,
+  type StoreStatus,
+} from '@/data/local-store'
 import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
 import { domainFor } from '@/domain'
+
+// 恢复相关类型统一从数据层转出，共享页面只依赖 local-service。
+export type {
+  BackupCandidate,
+  BackupPreview,
+  ConflictPolicy,
+  ModuleStatus,
+  RecordReconcile,
+  RecoveryMark,
+  RestoreResult,
+  StoreStatus,
+}
 
 // 会写进数据的「往回走」动作：命中就把这条记录标成异常态，看板上能一眼看出来。
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
@@ -76,6 +114,10 @@ export function runAction(key: string, id: number, action: string): ActionResult
   const next = [...rows]
   next[index] = updated
   saveRows(key, next)
+  if (target === '已确认') {
+    // 记录确认时刻，恢复核对时可判断备份是否早于另一个窗口的最新确认。
+    recordConfirmation(key, id)
+  }
   return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」` }
 }
 
@@ -121,6 +163,7 @@ export function loadOverview(): OverviewResult {
   const modules = [...MODULE_BY_KEY.values()].map((meta) => {
     const entries = rows[meta.key] ?? []
     return {
+      key: meta.key,
       name: meta.name,
       created: entries.length,
       pending: entries.filter((row) => row.pending).length,
@@ -198,4 +241,76 @@ export function confirmDepAndCheckVuln(depId: number): ActionResult {
   const pkg = String(d['包名'] ?? ''); const vulnRows = listRows('vuln')
   const related = vulnRows.filter(v => String(v['受影响包'] ?? '') === pkg && v.status !== '已撤回')
   return { ok: true, message: `依赖清单已确认，发现${related.length}条关联漏洞记录` }
+}
+
+// ===== 异常入口：工作台数据恢复与逐条核对 =====
+// 共享页面只通过以下函数读取恢复状态、预览备份、执行冲突安全的恢复。
+
+/** 整个工作台的存储健康状态（区分全新工作台 / 正常 / 部分模块不可读 / 主数据损坏）。 */
+export function getRecoveryStatus(): StoreStatus {
+  return getStoreStatus()
+}
+
+/** 单个业务模块的资料状态；unreadable 时页面必须走恢复入口而不是渲染空表。 */
+export function getModuleRecovery(key: string): ModuleStatus {
+  return getModuleStatus(key)
+}
+
+/** 扫描到的全部备份候选（自动备份、浏览器中其它备份键、抢救结果、会话内文件备份）。 */
+export function recoveryBackups(): BackupCandidate[] {
+  return listBackupCandidates()
+}
+
+/** 预览某个备份对指定模块的逐条核对结果（已恢复 / 一致 / 待复核）。 */
+export function previewModuleBackup(candidateId: string, key: string): BackupPreview {
+  return previewBackup(candidateId, key)
+}
+
+/**
+ * 执行恢复。默认 keep-live：备份中缺失的记录写回（已恢复），
+ * 与当前记录冲突且当前较新的记录保留当前版本并标记待复核，绝不覆盖其它模块。
+ */
+export function restoreModuleBackupAction(
+  candidateId: string,
+  key: string,
+  policy: ConflictPolicy = 'keep-live',
+): RestoreResult {
+  return restoreModuleBackup(candidateId, key, policy)
+}
+
+/** 编辑对单条待复核记录的处置。 */
+export function resolveRecoveryRow(
+  key: string,
+  rowId: number,
+  decision: 'keep-live' | 'use-backup',
+): ActionResult {
+  return resolveRecoveryRecord(key, rowId, decision)
+}
+
+/** 一键把当前模块所有待复核标记确认为「保留当前记录」。 */
+export function resolveAllRecoveryReviews(key: string): number {
+  return resolveAllReviewMarks(key)
+}
+
+/** 读取恢复标记（可按模块过滤），用于表格行上的「已恢复 / 待复核」角标。 */
+export function recoveryMarks(key?: string): RecoveryMark[] {
+  return getRecoveryMarks(key)
+}
+
+/** 清除模块的恢复核对标记（仅清标记，不动业务记录）。 */
+export function clearRecoveryMarksAction(key?: string): number {
+  return clearRecoveryMarks(key)
+}
+
+/** 导入用户选择的备份文件文本作为候选。 */
+export function importRecoveryBackupFile(name: string, text: string): BackupCandidate {
+  return addBackupFile(name, text)
+}
+
+/** 订阅其它窗口写入 / 存储损坏恢复完成事件，视图据此原地刷新，不做整页重载。 */
+export { subscribeStore }
+
+/** 强制从 localStorage 重新加载工作台状态（「重新读取本机数据」按钮使用）。 */
+export function refreshRecoveryStore(): StoreStatus {
+  return refreshStore()
 }

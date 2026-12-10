@@ -28,15 +28,24 @@
     </details>
     <table class="data-table">
       <thead>
-        <tr><th>业务模块</th><th>记录总数</th><th>已确认</th><th>待处理</th><th>异常量</th></tr>
+        <tr><th>业务模块</th><th>记录总数</th><th>已确认</th><th>待处理</th><th>异常量</th><th>资料状态</th></tr>
       </thead>
       <tbody>
-        <tr v-for="row in moduleRows" :key="row.name">
-          <td>{{ row.name }}</td>
+        <tr v-for="row in moduleRows" :key="row.name" :data-testid="`overview-row-${row.key}`">
+          <td>
+            <RouterLink :to="`/${row.key}`" class="overview-module-link">{{ row.name }}</RouterLink>
+          </td>
           <td>{{ row.created }}</td>
           <td>{{ (row.created - row.pending) }}</td>
           <td>{{ row.pending }}</td>
           <td>{{ row.abnormal }}</td>
+          <td>
+            <span
+              class="module-health-tag"
+              :data-testid="`overview-health-${row.key}`"
+              :data-health="healthByKey[row.key]?.state ?? 'unknown'"
+            >{{ healthLabel(row.key) }}</span>
+          </td>
         </tr>
       </tbody>
     </table>
@@ -47,21 +56,53 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 
-import { loadOverview, generateCrossModuleReport, type CrossModuleReport } from '@/api/local-service'
+import {
+  loadOverview,
+  generateCrossModuleReport,
+  getRecoveryStatus,
+  subscribeStore,
+  type CrossModuleReport,
+  type ModuleStatus,
+} from '@/api/local-service'
 import type { OverviewResult } from '@/data/types'
 
 const cards = ref<OverviewResult['cards']>([])
 const moduleRows = ref<OverviewResult['modules']>([])
 const crossReport = ref<CrossModuleReport | null>(null)
+const healthByKey = ref<Record<string, ModuleStatus>>({})
+
+const healthLabels: Record<string, string> = {
+  'fresh-seed': '示例播种',
+  live: '正常',
+  'seed-default': '示例默认',
+  salvaged: '抢救待核对',
+  unreadable: '资料不可读',
+}
+
+function healthLabel(key: string): string {
+  return healthLabels[healthByKey.value[key]?.state ?? ''] ?? '正常'
+}
 
 function refresh() {
   const payload = loadOverview()
   cards.value = payload.cards
   moduleRows.value = payload.modules
   crossReport.value = generateCrossModuleReport()
+  const status = getRecoveryStatus()
+  healthByKey.value = status.modules
 }
 
-onMounted(refresh)
+let unsubscribeStore: (() => void) | null = null
+
+onMounted(() => {
+  refresh()
+  unsubscribeStore = subscribeStore(refresh)
+})
+
+onBeforeUnmount(() => {
+  unsubscribeStore?.()
+  unsubscribeStore = null
+})
 </script>

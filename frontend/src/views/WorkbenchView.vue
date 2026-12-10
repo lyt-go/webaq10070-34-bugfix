@@ -21,8 +21,13 @@
         <button class="btn ghost" data-testid="batch-rollback" type="button" @click="batchRollbackAll" :disabled="confirmedCount === 0">
           批量撤回({{ confirmedCount }})
         </button>
+        <button class="btn ghost" data-testid="open-recovery" type="button" @click="recoveryForced = !recoveryForced">
+          数据恢复核对
+        </button>
       </div>
     </header>
+
+    <RecoveryPanel :module-key="meta.key" :force-visible="recoveryForced" />
 
     <details class="cross-module-panel" v-if="crossModuleData.length">
       <summary>跨模块关联数据</summary>
@@ -66,7 +71,15 @@
       <tbody>
         <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
           <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
-          <td>{{ row.status }}</td>
+          <td>
+            {{ row.status }}
+            <span
+              v-if="markForRow(Number(row.id))"
+              class="recovery-badge"
+              :data-testid="`recovery-badge-${row.id}`"
+              :data-recovery="markForRow(Number(row.id))?.state"
+            >{{ recoveryBadgeText(markForRow(Number(row.id))?.state) }}</span>
+          </td>
           <td class="row-actions">
             <button
               v-for="action in meta.actions"
@@ -80,9 +93,14 @@
             </button>
           </td>
         </tr>
-        <tr v-if="!rows.length">
-          <td :colspan="meta.fields.length + 2" class="empty-state">
+        <tr v-if="!rows.length && !moduleUnreadable">
+          <td :colspan="meta.fields.length + 2" class="empty-state" data-testid="module-empty">
             暂无{{ meta.name }}数据，可先登记{{ meta.entity }}
+          </td>
+        </tr>
+        <tr v-else-if="!rows.length && moduleUnreadable">
+          <td :colspan="meta.fields.length + 2" class="empty-state recovery-empty-cell" data-testid="recovery-empty">
+            {{ meta.name }}资料暂时不可读，恢复核对完成前不会把未恢复的记录当作真实空表，也无需重新登记；请使用上方「数据恢复与逐条核对」面板选择备份恢复。
           </td>
         </tr>
       </tbody>
@@ -112,20 +130,25 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import {
   createEntry,
   downloadEntries,
   downloadAllJSON,
+  getModuleRecovery,
   listEntries,
   moduleMeta,
+  recoveryMarks,
   runAction as applyAction,
   batchConfirm,
   batchRollback,
+  subscribeStore,
 } from '@/api/local-service'
 import { listRows } from '@/data/local-store'
+import type { RecoveryMark } from '@/api/local-service'
 import type { EntryRow } from '@/data/types'
+import RecoveryPanel from '@/components/RecoveryPanel.vue'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -137,6 +160,34 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const recoveryForced = ref(false)
+
+// 数据层跨窗口 / 恢复写盘事件：只做原地刷新，不触发整页脚本重新拉取。
+const storeTick = ref(0)
+let unsubscribeStore: (() => void) | null = null
+
+const moduleState = computed(() => {
+  void storeTick.value
+  return getModuleRecovery(props.moduleKey)
+})
+const moduleUnreadable = computed(() => moduleState.value.state === 'unreadable')
+
+const recoveryMarkList = computed<RecoveryMark[]>(() => {
+  void storeTick.value
+  return recoveryMarks(props.moduleKey)
+})
+const recoveryMarksById = computed(() => new Map(recoveryMarkList.value.map((mark) => [mark.rowId, mark])))
+
+function markForRow(id: number): RecoveryMark | undefined {
+  return recoveryMarksById.value.get(id)
+}
+
+function recoveryBadgeText(state: RecoveryMark['state'] | undefined): string {
+  if (state === 'restored') return '已恢复'
+  if (state === 'review') return '待复核'
+  if (state === 'resolved') return '已复核'
+  return ''
+}
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -276,5 +327,16 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+onMounted(() => {
+  void reload()
+  unsubscribeStore = subscribeStore(() => {
+    storeTick.value += 1
+    void reload()
+  })
+})
+
+onBeforeUnmount(() => {
+  unsubscribeStore?.()
+  unsubscribeStore = null
+})
 </script>

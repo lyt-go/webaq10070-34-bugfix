@@ -13,6 +13,7 @@
       </footer>
     </aside>
     <main class="app-main">
+      <GlobalRecoveryBanner />
       <header class="app-head">
         <span class="head-desc">登记构建产物溯源，核对编译版本中的依赖列表与签名摘要。</span>
         <span class="head-badge">{{ securityBadge }}</span>
@@ -23,10 +24,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { generateCrossModuleReport, type CrossModuleReport } from '@/api/local-service'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { generateCrossModuleReport, subscribeStore, type CrossModuleReport } from '@/api/local-service'
+import GlobalRecoveryBanner from '@/components/GlobalRecoveryBanner.vue'
 
 const crossReport = ref<CrossModuleReport | null>(null)
+
+function refreshCrossReport(): void {
+  crossReport.value = generateCrossModuleReport()
+}
 
 const securityBadge = computed(() => {
   if (!crossReport.value) return '加载中...'
@@ -37,8 +43,17 @@ const securityBadge = computed(() => {
   return '安全状态：一般'
 })
 
+let unsubscribeStore: (() => void) | null = null
+
 onMounted(() => {
-  crossReport.value = generateCrossModuleReport()
+  refreshCrossReport()
+  // 其它窗口的确认或本窗口的恢复写盘后，顶部健康徽章原地刷新。
+  unsubscribeStore = subscribeStore(refreshCrossReport)
+})
+
+onBeforeUnmount(() => {
+  unsubscribeStore?.()
+  unsubscribeStore = null
 })
 
 // 导航菜单分组
